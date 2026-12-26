@@ -34,6 +34,17 @@ No Docker? `node services/test/e2e-local.mjs` runs the identical loop
 with real child processes and asserts alert + auto-recovery.
 Kubernetes: `helm install aegis deploy/helm/aegisops-live -n aegisops --create-namespace`
 (canary + automated rollback: `deploy/rollouts/`).
+**Automation-storm protection:** decision polls are single-flight, the
+controller reserves its remediation slot before I/O, and verification
+is read-only. A per-service shared cooldown is reserved atomically;
+every retry requires fresh policy approval, a distinct audited attempt,
+and available action budget. Two healthy probes resolve action, paged,
+and deferred incidents. Configured Redis failure defers automated writes
+rather than trusting the in-memory fallback. Run
+`node --test services/test/controller-safety.test.mjs` for the simultaneous
+fault, persistent fault, and freeze recovery drills. Full distributed
+controller fencing and a persistent hourly action budget remain follow-up work.
+
 Design doc: [docs/aegis-architecture.md](docs/aegis-architecture.md) ·
 Runbooks: [docs/runbooks-live.md](docs/runbooks-live.md) ·
 CI: `.github/workflows/e2e.yml` (compose e2e + kind e2e).

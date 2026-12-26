@@ -27,7 +27,7 @@ jobs:
         with: { node-version: "20" }
 
       - name: Unit tests (policy engine + SLO parsing)
-        run: node --test services/test/policy.test.mjs services/test/hardening.test.mjs
+        run: node --test services/test/policy.test.mjs services/test/hardening.test.mjs services/test/controller-safety.test.mjs
 
       - name: Local integration test (no Docker)
         run: node services/test/e2e-local.mjs

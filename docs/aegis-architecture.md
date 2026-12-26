@@ -169,3 +169,40 @@ Components (all real, zero-dependency Node services):
 - Verification probes: "action taken" ≠ "recovered"; incidents close
   on evidence.
 - Audit-first automation: every automated decision reconstructable.
+
+
+## Automation storm protection
+
+A single-flight control poll prevents overlapping asynchronous decisions.
+The remediation slot is reserved synchronously before admission I/O.
+The controller reserves a per-service cooldown using the existing shared
+state adapter's SET NX/TTL semantics (`ACTION_COOLDOWN_MS`, default 30000);
+when Redis is configured but unavailable or degraded, automatic mutations
+are deferred instead of falling back to isolated in-memory admission.
+A deferred cooldown does not claim an idempotency key or consume an
+action budget. The health sample is refreshed before writing. Each
+admitted attempt has a distinct incident+attempt+action idempotency key.
+
+Verification performs only reads and requires two consecutive healthy
+observations. A failed verification moves to `verification_failed`,
+sets a local retry cooldown, and sends any subsequent action through
+the policy gate, consuming the hourly action budget
+(`MAX_ACTIONS_PER_HOUR`, default 5). A failed HTTP reset is recorded.
+Docker restart requests have a bounded timeout.
+
+A frozen or human-escalated service that recovers independently
+resolves the original incident without new mutations. New telemetry:
+`aegis_controller_skipped_ticks_total`, `aegis_active_remediations`,
+`aegis_verification_failures_total`. The action counter and hourly
+budget no longer depend on the bounded audit display. The shared
+cooldown survives controller restarts if Redis is available; the total
+hourly budget, incident state, and fleet-wide slot limit are still
+process-local. Distributed leader fencing and durable hourly budgets are
+separate production-hardening work. Verification checks health and
+injected-fault state, not independent business transactions.
+
+The HTTP fixture tests real authenticated reset POSTs, slow SLO lookup
+relative to the poll frequency, simultaneous faults and a persistently
+failing service. They check that actual reset requests match audited
+attempts, the flap cap holds, only one slot is used, and blocked incidents
+resolve after independent recovery.
