@@ -3,7 +3,7 @@
 #   docker build -f services/Dockerfile --build-arg SERVICE=gateway -t aegisops/gateway:1.0.0 .
 # Zero npm dependencies (Node built-ins only): no install step, tiny
 # attack surface, reproducible builds.
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 ARG SERVICE
 ENV NODE_ENV=production \
     SERVICE=${SERVICE}
