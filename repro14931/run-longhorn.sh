@@ -8,8 +8,35 @@ emit(){ echo "::warning title=LH14931::$*"; if [ -n "${GITHUB_STEP_SUMMARY:-}" ]
 # notice annotations do not surface publicly; warning/error do. Keep markers single-line.
 emit_tail(){ local label="$1"; shift; local out; out=$("$@" 2>&1 | tail -5 | tr "\n" "|" | cut -c1-600); emit "$label: $out"; }
 emiterr(){ echo "::error title=LH14931::$*"; if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- LH14931 ERROR $*" >> "$GITHUB_STEP_SUMMARY"; fi; }
+T0=$(date +%s); stage(){ emit "STAGE $1 elapsed=$(( $(date +%s)-T0 ))s"; }
 emit "ARM $ARM slice start=$START count=$COUNT kernel=$(uname -r)"
 echo "=== ARM $ARM start $(date -Is) ==="
+# Arm B SPEED+RELIABILITY: full engine Dockerfile build (zypper/libqcow/tgt/
+# tox) failed early / is far too slow. Build ONLY the PR longhorn binary with
+# runner Go and overlay it on the stock v1.12.2 engine image (binary path
+# /usr/local/bin/longhorn per package/Dockerfile). Run in background in
+# parallel with apt+k3s install; wait before applying Longhorn.
+ENGINE_BG_PID=""
+if [ "$ARM" = "B" ]; then
+  (
+    set -x
+    rm -rf /tmp/le
+    git clone --depth 1 --branch fix-14931-frontend-shutdown-deadlock-clean https://github.com/Subhasis0007/longhorn-engine.git /tmp/le || exit 11
+    cd /tmp/le || exit 12
+    HEAD=$(git rev-parse HEAD); echo "engine HEAD=$HEAD"
+    [ "$HEAD" = "d94334ca2e38df082d8eedfa666cbaa6759daf63" ] || exit 13
+    go version || exit 14
+    GOFLAGS=-mod=vendor GOTOOLCHAIN=auto CGO_ENABLED=0 go build -tags netgo -ldflags "-X main.Version=pr2210 -X main.GitCommit=$HEAD" -o /tmp/longhorn-pr . || exit 15
+    ls -lh /tmp/longhorn-pr
+    mkdir -p /tmp/engine-overlay && cp /tmp/longhorn-pr /tmp/engine-overlay/longhorn
+    printf 'FROM docker.io/longhornio/longhorn-engine:v1.12.2\nCOPY longhorn /usr/local/bin/longhorn\n' > /tmp/engine-overlay/Dockerfile
+    docker build -t docker.io/longhornio/longhorn-engine:pr2210 /tmp/engine-overlay || exit 16
+    docker images docker.io/longhornio/longhorn-engine:pr2210
+    echo ENGINE_BUILD_OK
+  ) > /tmp/engine-build.log 2>&1 &
+  ENGINE_BG_PID=$!
+  emit "engine overlay build started bg pid=$ENGINE_BG_PID"
+fi
 uname -a; nproc; free -h; df -h /
 sudo modprobe iscsi_tcp && echo "iscsi_tcp OK"
 sudo apt-get update -qq
@@ -48,15 +75,19 @@ $K get nodes -o wide
 # SPEED: plain kubectl (user kubeconfig) avoids sudo+k3s wrapper per poll
 if kubectl get nodes >/dev/null 2>&1; then K="kubectl"; emit "using plain kubectl"; else emit "plain kubectl failed, keeping sudo k3s kubectl"; fi
 
+stage k3s-ready
 if [ "$ARM" = "B" ]; then
-  echo "=== building PR #2210 engine image ==="
-  git clone --depth 50 https://github.com/Subhasis0007/longhorn-engine.git /tmp/le
-  cd /tmp/le && git fetch --depth 50 origin fix-14931-frontend-shutdown-deadlock-clean && git checkout d94334ca2e38df082d8eedfa666cbaa6759daf63
-  git log -1 --oneline
-  docker build -t longhornio/longhorn-engine:pr2210 . > /tmp/engine-build.log 2>&1 || { tail -50 /tmp/engine-build.log; exit 2; }
-  docker save longhornio/longhorn-engine:pr2210 | sudo k3s ctr images import -
+  echo "=== waiting PR #2210 engine overlay build ==="
+  if ! wait "$ENGINE_BG_PID"; then
+    emiterr "ENGINE OVERLAY BUILD FAILED"
+    emit_tail "engine build log" tail -30 /tmp/engine-build.log
+    tail -50 /tmp/engine-build.log; exit 2
+  fi
+  grep -q ENGINE_BUILD_OK /tmp/engine-build.log || { emiterr "ENGINE BUILD MARKER MISSING"; emit_tail "engine build log" tail -30 /tmp/engine-build.log; exit 2; }
+  docker save docker.io/longhornio/longhorn-engine:pr2210 | sudo k3s ctr images import - || { emiterr "K3S CTR IMPORT FAILED"; exit 2; }
   sudo k3s ctr images ls | grep longhorn-engine || true
-  cd -
+  emit "ENGINE OVERLAY IMPORTED docker.io/longhornio/longhorn-engine:pr2210"
+  stage engine-imported
 fi
 
 # Longhorn v1.12.2
@@ -74,7 +105,7 @@ for i in $(seq 1 90); do
   $K -n longhorn-system get deploy longhorn-driver-deployer -o jsonpath='{.status.readyReplicas}' 2>/dev/null | grep -q 1 && \
   $K -n longhorn-system get pods -l app=longhorn-manager --no-headers 2>/dev/null | grep -q Running && \
   $K -n longhorn-system get pods -l app=longhorn-instance-manager --no-headers 2>/dev/null | grep -q Running && break
-  sleep 5
+  sleep 2
 done
 $K -n longhorn-system get pods -o wide
 if ! $K -n longhorn-system get pods -l app=longhorn-manager --no-headers 2>/dev/null | grep -q Running; then
@@ -83,7 +114,7 @@ if ! $K -n longhorn-system get pods -l app=longhorn-manager --no-headers 2>/dev/
   emit_tail "longhorn events" $K -n longhorn-system get events --sort-by=.lastTimestamp
   exit 5
 fi
-emit "LONGHORN MANAGER RUNNING"
+emit "LONGHORN MANAGER RUNNING"; stage longhorn-ready
 $K -n longhorn-system patch settings.longhorn.io default-replica-count --type merge -p '{"value":"1"}' || true
 $K -n longhorn-system patch settings.longhorn.io offline-replica-rebuilding --type merge -p '{"value":"true"}' || true
 $K apply -f - <<'YAML'
@@ -157,14 +188,24 @@ resolve_vol() { # pvc-name; waits for binding
   [ -n "$VOL" ]
 }
 vol_state() { $K -n longhorn-system get volumes.longhorn.io "$VOL" -o jsonpath='{.status.state}/{.status.robustness}' 2>/dev/null; }
+replica_state() { $K -n longhorn-system get replicas.longhorn.io -o jsonpath="{range .items[?(@.spec.volumeName=='$VOL')]}{.status.currentState}{end}" 2>/dev/null; }
 wait_detached_healthy() { # timeout-secs
-  local t=$1 i st
+  # DETACH-UNKNOWN FIX: after replica/engine kill, robustness is often
+  # detached/unknown or detached/degraded while replica process restarts.
+  # Requiring detached/healthy timed out (90s) and forced slow recreate.
+  # Accept detached/* once engine CR is gone AND replica is running again;
+  # robustness unknown alone is not a faulted volume.
+  local t=$1 i st rs
   for i in $(seq 1 $((t/2))); do
     st=$(vol_state)
-    if [ "$st" = "detached/healthy" ] && ! $K -n longhorn-system get engines.longhorn.io "$ENGINE" >/dev/null 2>&1; then return 0; fi
+    if [ "${st%%/*}" = "detached" ] && ! $K -n longhorn-system get engines.longhorn.io "$ENGINE" >/dev/null 2>&1; then
+      [ "$st" = "detached/healthy" ] && return 0
+      rs=$(replica_state)
+      if [ "$rs" = "running" ]; then emit "detached accepted state=$st replica=$rs"; return 0; fi
+    fi
     sleep 2
   done
-  emit "wait_detached_healthy timeout state=$(vol_state)"
+  emit "wait_detached_healthy timeout state=$(vol_state) replica=$(replica_state)"
   return 1
 }
 recreate_volume() {
@@ -186,7 +227,7 @@ sudo iscsiadm -m session || true; lsblk
 # engine CR + iSCSI login per attach; no re-provision/format/replica sync).
 $K delete pod sanity-pod --wait=true --timeout=180s >/dev/null 2>&1 || true
 wait_detached_healthy 120 || { emiterr "SANITY DETACH FAILED state=$(vol_state)"; collect sanity-detach-fail; exit 3; }
-emit "SANITY DETACH OK (volume reused for iterations)"
+emit "SANITY DETACH OK (volume reused for iterations)"; stage sanity-done
 
 echo "=== fault injection loop arm $ARM ==="
 HANG=0; VALID=0; INVALID=0; CONSEC_INVALID=0; SESSION_SEEN=0
@@ -268,14 +309,14 @@ for idx in "${!delays[@]}"; do
     collect "stall-iter-$i"; outcome="hang"; HANG=1
   fi
   echo "iter $i outcome=$outcome detach=${dur}s total=$(( $(date +%s)-iter_start ))s"
-  emit "iter $i delay=${d}ms trigger=$trigger outcome=$outcome detach=${dur}s valid=$VALID/$PLANNED"
+  emit "iter $i delay=${d}ms trigger=$trigger outcome=$outcome detach=${dur}s state=$(vol_state) valid=$VALID/$PLANNED"
   [ "$HANG" -eq 1 ] && break
   $K delete pod "$pod" --wait=true --timeout=60s >/dev/null 2>&1 || true
 done
 
 ELAPSED=$(( $(date +%s) - LOOP_START ))
 echo "=== RESULT arm=$ARM hang=$HANG valid=$VALID/$PLANNED invalid=$INVALID session_seen=$SESSION_SEEN loop=${ELAPSED}s $(date -Is) ==="
-emit "RESULT arm=$ARM hang=$HANG valid_iterations=$VALID planned=$PLANNED invalid=$INVALID session_seen=$SESSION_SEEN loop_seconds=$ELAPSED"
+emit "RESULT arm=$ARM hang=$HANG valid_iterations=$VALID planned=$PLANNED invalid=$INVALID session_seen=$SESSION_SEEN loop_seconds=$ELAPSED total_seconds=$(( $(date +%s)-T0 ))"
 collect final
 # A run with invalid iterations is NOT proof: exit 8, distinct from no-hang.
 if [ "$VALID" -lt "$PLANNED" ] && [ "$HANG" -eq 0 ]; then echo "INVALID RUN valid=$VALID/$PLANNED"; exit 8; fi
