@@ -2,16 +2,18 @@
 # Arm A (stock v1.12.2 engine) or Arm B (PR #2210 engine image) via $1
 set -uo pipefail
 ARM="${1:-A}"
-emit(){ echo "::warning title=LH14931::$*"; }
+START="${2:-0}"
+COUNT="${3:-48}"
+emit(){ echo "::warning title=LH14931::$*"; if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- LH14931 $*" >> "$GITHUB_STEP_SUMMARY"; fi; }
 # notice annotations do not surface publicly; warning/error do. Keep markers single-line.
 emit_tail(){ local label="$1"; shift; local out; out=$("$@" 2>&1 | tail -5 | tr "\n" "|" | cut -c1-600); emit "$label: $out"; }
-emiterr(){ echo "::error title=LH14931::$*"; }
-emit "ARM $ARM start kernel=$(uname -r)"
+emiterr(){ echo "::error title=LH14931::$*"; if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- LH14931 ERROR $*" >> "$GITHUB_STEP_SUMMARY"; fi; }
+emit "ARM $ARM slice start=$START count=$COUNT kernel=$(uname -r)"
 echo "=== ARM $ARM start $(date -Is) ==="
 uname -a; nproc; free -h; df -h /
 sudo modprobe iscsi_tcp && echo "iscsi_tcp OK"
 sudo apt-get update -qq
-sudo apt-get install -y -qq open-iscsi nfs-common cryptsetup dmsetup > /tmp/apt.log 2>&1 || tail -20 /tmp/apt.log
+sudo apt-get install -y -qq --no-install-recommends open-iscsi nfs-common cryptsetup dmsetup > /tmp/apt.log 2>&1 || tail -20 /tmp/apt.log
 sudo systemctl stop multipathd 2>/dev/null || true
 echo "InitiatorName=iqn.2026-12.com.example:runner" | sudo tee /etc/iscsi/initiatorname.iscsi >/dev/null
 sudo iscsid || sudo systemctl start iscsid || true
@@ -43,7 +45,8 @@ if [ "$NODE_OK" != 1 ]; then
 fi
 emit "KUBECONFIG OK node Ready"
 $K get nodes -o wide
-kubectl get nodes 2>&1 | head -3 || emit "plain kubectl with user kubeconfig failed (sudo k3s kubectl path is primary)"
+# SPEED: plain kubectl (user kubeconfig) avoids sudo+k3s wrapper per poll
+if kubectl get nodes >/dev/null 2>&1; then K="kubectl"; emit "using plain kubectl"; else emit "plain kubectl failed, keeping sudo k3s kubectl"; fi
 
 if [ "$ARM" = "B" ]; then
   echo "=== building PR #2210 engine image ==="
@@ -71,7 +74,7 @@ for i in $(seq 1 90); do
   $K -n longhorn-system get deploy longhorn-driver-deployer -o jsonpath='{.status.readyReplicas}' 2>/dev/null | grep -q 1 && \
   $K -n longhorn-system get pods -l app=longhorn-manager --no-headers 2>/dev/null | grep -q Running && \
   $K -n longhorn-system get pods -l app=longhorn-instance-manager --no-headers 2>/dev/null | grep -q Running && break
-  sleep 10
+  sleep 5
 done
 $K -n longhorn-system get pods -o wide
 if ! $K -n longhorn-system get pods -l app=longhorn-manager --no-headers 2>/dev/null | grep -q Running; then
@@ -112,7 +115,7 @@ collect() {
   echo "===== END COLLECT $1 ====="
 }
 
-make_vol() {
+make_pvc() {
   local name=$1
   $K apply -f - <<YAML
 apiVersion: v1
@@ -122,92 +125,159 @@ spec:
   accessModes: [ReadWriteOnce]
   storageClassName: longhorn-1
   resources: {requests: {storage: 1Gi}}
----
+YAML
+}
+make_pod() { # pod-name pvc-name
+  $K apply -f - <<YAML
 apiVersion: v1
 kind: Pod
-metadata: {name: $name-pod}
+metadata: {name: $1}
 spec:
   restartPolicy: Never
-  containers: [{name: c, image: busybox:1.36, command: ["sh","-c","echo hello > /data/f; cat /data/f; sleep 60"],
+  containers: [{name: c, image: busybox:1.36, command: ["sh","-c","echo hello > /data/f; cat /data/f; sleep 300"],
     volumeMounts: [{name: v, mountPath: /data}]}]
-  volumes: [{name: v, persistentVolumeClaim: {claimName: $name}}]
+  volumes: [{name: v, persistentVolumeClaim: {claimName: $2}}]
 YAML
+}
+make_vol() { make_pvc "$1"; make_pod "$1-pod" "$1"; }
+
+# ROOT CAUSE FIX: Longhorn volume/engine/replica names derive from the PV
+# name (pvc-<uid>), NOT the PVC name. Grepping engines/pkill for the PVC
+# name ("repro-N") never matches -> "engine CR never appeared", 0 valid.
+# Resolve VOL from PVC spec.volumeName; engine is ${VOL}-e-0, replica ${VOL}-r-*.
+VOL=""; ENGINE=""
+resolve_vol() { # pvc-name; waits for binding
+  local i
+  for i in $(seq 1 60); do
+    VOL=$($K get pvc "$1" -o jsonpath='{.spec.volumeName}' 2>/dev/null)
+    [ -n "$VOL" ] && break; sleep 2
+  done
+  ENGINE="${VOL}-e-0"
+  emit "pvc=$1 volume=$VOL engine=$ENGINE"
+  [ -n "$VOL" ]
+}
+vol_state() { $K -n longhorn-system get volumes.longhorn.io "$VOL" -o jsonpath='{.status.state}/{.status.robustness}' 2>/dev/null; }
+wait_detached_healthy() { # timeout-secs
+  local t=$1 i st
+  for i in $(seq 1 $((t/2))); do
+    st=$(vol_state)
+    if [ "$st" = "detached/healthy" ] && ! $K -n longhorn-system get engines.longhorn.io "$ENGINE" >/dev/null 2>&1; then return 0; fi
+    sleep 2
+  done
+  emit "wait_detached_healthy timeout state=$(vol_state)"
+  return 1
+}
+recreate_volume() {
+  emit "recreating volume (faulted/stuck) old=$VOL"
+  $K delete pvc sanity --wait=true --timeout=180s >/dev/null 2>&1 || true
+  make_pvc sanity >/dev/null
+  resolve_vol sanity && wait_detached_healthy 180
 }
 
 echo "=== sanity normal attach ==="
 make_vol sanity
-$K wait --for=condition=Ready pod/sanity-pod --timeout=300s || { emiterr "SANITY ATTACH FAILED"; emit_tail "sanity pod" $K get pod sanity-pod -o wide; emit_tail "sanity pvc" $K get pvc sanity; emit_tail "sanity events" $K get events --sort-by=.lastTimestamp; emit_tail "lh volumes" $K -n longhorn-system get volumes.longhorn.io,engines.longhorn.io,replicas.longhorn.io; $K describe pod sanity-pod; collect sanity-fail; exit 3; }
-emit "SANITY ATTACH OK"
+resolve_vol sanity || { emiterr "SANITY PVC NEVER BOUND"; collect sanity-nobind; exit 3; }
+$K wait --for=condition=Ready pod/sanity-pod --timeout=300s || { emiterr "SANITY ATTACH FAILED"; emit_tail "sanity pod" $K get pod sanity-pod -o wide; emit_tail "sanity events" $K get events --sort-by=.lastTimestamp; emit_tail "lh volumes" $K -n longhorn-system get volumes.longhorn.io,engines.longhorn.io,replicas.longhorn.io; $K describe pod sanity-pod; collect sanity-fail; exit 3; }
+emit "SANITY ATTACH OK volume=$VOL engine=$ENGINE state=$(vol_state)"
 $K logs sanity-pod || true
-$K -n longhorn-system exec "$IM" -- ps aux 2>/dev/null | head -40 || $K -n longhorn-system exec "$IM" -- sh -c 'ps aux || ls /proc' | head -40
+$K -n longhorn-system exec "$IM" -- sh -c "ps aux | grep -E '$VOL|iscsi' | grep -v grep" 2>/dev/null | head -20 || true
 sudo iscsiadm -m session || true; lsblk
-$K delete pod sanity-pod pvc sanity --wait=true --timeout=180s && echo "sanity detach OK"; emit "SANITY DETACH OK"
-sleep 5
+# SPEED: keep the sanity PVC/volume and reuse it every iteration (fresh
+# engine CR + iSCSI login per attach; no re-provision/format/replica sync).
+$K delete pod sanity-pod --wait=true --timeout=180s >/dev/null 2>&1 || true
+wait_detached_healthy 120 || { emiterr "SANITY DETACH FAILED state=$(vol_state)"; collect sanity-detach-fail; exit 3; }
+emit "SANITY DETACH OK (volume reused for iterations)"
 
 echo "=== fault injection loop arm $ARM ==="
-HANG=0
-VALID=0
+HANG=0; VALID=0; INVALID=0; CONSEC_INVALID=0; SESSION_SEEN=0
+LOOP_START=$(date +%s)
 delays=(0 125 250 375 500 625 750 875 1000 1125 1250 1375 1500 1750 2000 2500 3000 4000 0 250 500 750 1000 1250 1500 2000 125 375 625 875 1125 1375 1750 2500 0 500 1000 1500 2000 3000 250 750 1250 1750 2500 3500 500 1000)
+delays=("${delays[@]:$START:$COUNT}")
+PLANNED=${#delays[@]}
+emit "iterations planned=$PLANNED volume=$VOL engine=$ENGINE"
 for idx in "${!delays[@]}"; do
-  i=$((idx+1)); d=${delays[$idx]}; name="repro-$i"
+  i=$((START+idx+1)); d=${delays[$idx]}; pod="repro-pod-$i"
+  iter_start=$(date +%s)
   echo "--- iter $i delay=${d}ms $(date -Is)"
-  make_vol "$name" >/dev/null
-  # wait until engine CR exists (instance creation starting), max 60s, then apply delay
-  for w in $(seq 1 120); do
-    $K -n longhorn-system get engines.longhorn.io -o name 2>/dev/null | grep -q "$name" && break
-    sleep 0.5
+  # health gate: never count an iteration on a faulted volume
+  if ! wait_detached_healthy 90; then
+    recreate_volume || { emiterr "RECREATE FAILED iter $i"; INVALID=$((INVALID+1)); break; }
+  fi
+  make_pod "$pod" sanity >/dev/null
+  # wait for the exact engine CR (fast poll), max 90s
+  seen=0
+  for w in $(seq 1 450); do
+    if $K -n longhorn-system get engines.longhorn.io "$ENGINE" >/dev/null 2>&1; then seen=1; break; fi
+    sleep 0.2
   done
-  if ! $K -n longhorn-system get engines.longhorn.io -o name 2>/dev/null | grep -q "$name"; then
-    echo "iter $i INVALID engine CR never appeared"; emit "iter $i INVALID no engine CR"
-    $K delete pod "$name-pod" pvc "$name" --wait=true --timeout=60s >/dev/null 2>&1 || true
+  if [ "$seen" != 1 ]; then
+    INVALID=$((INVALID+1)); CONSEC_INVALID=$((CONSEC_INVALID+1))
+    echo "iter $i INVALID engine $ENGINE never appeared"; emit "iter $i INVALID no engine $ENGINE state=$(vol_state)"
+    emit_tail "engines" $K -n longhorn-system get engines.longhorn.io
+    emit_tail "pod events" $K get events --sort-by=.lastTimestamp
+    $K delete pod "$pod" --wait=true --timeout=60s >/dev/null 2>&1 || true
+    [ "$CONSEC_INVALID" -ge 3 ] && { emiterr "3 consecutive invalid, aborting (fail-fast)"; break; }
     continue
   fi
-  VALID=$((VALID+1))
-  echo "engine CR seen $(date +%T.%3N), sleeping ${d}ms"
+  CONSEC_INVALID=0; VALID=$((VALID+1))
+  # Trigger window: engine CR alone is too early (login is later). Wait
+  # until volume attached (frontend up, CSI iSCSI login imminent), an
+  # iSCSI session exists, or pod Running -- whichever first, max 60s.
+  trigger="engine-only"
+  for w in $(seq 1 300); do
+    st=$(vol_state)
+    case "$st" in attached/*) trigger="attached"; break;; esac
+    if [ $((w % 5)) -eq 0 ]; then
+      if sudo iscsiadm -m session 2>/dev/null | grep -qi "$VOL"; then trigger="session"; break; fi
+      [ "$($K get pod "$pod" -o jsonpath='{.status.phase}' 2>/dev/null)" = "Running" ] && { trigger="running"; break; }
+    fi
+    sleep 0.2
+  done
+  if sudo iscsiadm -m session 2>/dev/null | grep -qi "$VOL"; then SESSION_SEEN=$((SESSION_SEEN+1)); fi
+  echo "iter $i engine seen trigger=$trigger state=$(vol_state), sleeping ${d}ms"
   python3 -c "import time; time.sleep($d/1000)"
-  # variant: every 3rd iter, kill replica process first (reporter fault injection)
-  if [ $((i % 3)) -eq 0 ]; then
-    echo "killing replica process for $name"
-    $K -n longhorn-system exec "$IM" -- sh -c "pkill -9 -f 'replica.*$name' || pkill -9 -f '$name.*replica' || true; ps aux | grep -i $name | grep -v grep || true" 2>&1 | head -20 || true
+  # fault injection patterns use VOL (process args contain pvc-<uid> names)
+  if [ $((i % 3)) -eq 0 ] || [ $((i % 4)) -eq 2 ]; then
+    echo "killing replica process $VOL-r-*"
+    $K -n longhorn-system exec "$IM" -- sh -c "pkill -9 -f '$VOL-r-' || true" >/dev/null 2>&1 || true
   fi
-  if [ $((i % 3)) -eq 1 ]; then
-    echo "SIGINT engine process for $name"
-    $K -n longhorn-system exec "$IM" -- sh -c "pkill -INT -f 'engine.*$name' || true" 2>&1 | head -5 || true
-  fi
-  if [ $((i % 4)) -eq 2 ]; then
-    echo "kill replica + SIGINT engine for $name"
-    $K -n longhorn-system exec "$IM" -- sh -c "pkill -9 -f 'replica.*$name' || true; pkill -INT -f 'engine.*$name' || true" 2>&1 | head -5 || true
+  if [ $((i % 3)) -eq 1 ] || [ $((i % 4)) -eq 2 ]; then
+    echo "SIGINT engine process $ENGINE"
+    $K -n longhorn-system exec "$IM" -- sh -c "pkill -INT -f '$ENGINE' || pkill -INT -f '$VOL-e-' || true" >/dev/null 2>&1 || true
   fi
   start=$(date +%s)
-  $K delete pod "$name-pod" pvc "$name" --wait=false >/dev/null 2>&1
-  # watch up to 80s
-  outcome="clean"
-  for s in $(seq 1 80); do
+  $K delete pod "$pod" --wait=false >/dev/null 2>&1
+  outcome="clean"; detached=0
+  for s in $(seq 1 160); do
     if ps -eLo stat,comm | awk '$1 ~ /^D/ && $2=="iscsid"{f=1} END{exit !f}'; then
-      echo "!!! iscsid D STATE iter $i after ${s}s"; emiterr "ISCSID D STATE iter $i after ${s}s"
-      collect "hang-iter-$i"
-      outcome="hang"; HANG=1
-      # observe recovery up to 70 more seconds
+      echo "!!! iscsid D STATE iter $i"; emiterr "ISCSID D STATE iter $i"
+      collect "hang-iter-$i"; outcome="hang"; HANG=1
       for r in $(seq 1 14); do sleep 5; ps -eLo pid,stat,wchan:32,comm | grep iscsid || true; done
-      collect "hang-iter-$i-after"
-      break
+      collect "hang-iter-$i-after"; break
     fi
-    if ! $K get pvc "$name" >/dev/null 2>&1; then
-      dur=$(( $(date +%s) - start ))
-      echo "iter $i detached in ${dur}s"
-      if [ "$dur" -ge 40 ]; then echo "!!! 45s-class stall iter $i dur=${dur}s"; collect "stall-iter-$i"; outcome="hang"; HANG=1; fi
-      break
-    fi
-    sleep 1
-    if [ "$s" -eq 80 ]; then echo "!!! detach timeout 80s iter $i"; collect "timeout-iter-$i"; outcome="hang"; HANG=1; fi
+    if [ $((s % 2)) -eq 0 ] && ! $K -n longhorn-system get engines.longhorn.io "$ENGINE" >/dev/null 2>&1 \
+       && [ "$(vol_state | cut -d/ -f1)" = "detached" ]; then detached=1; break; fi
+    sleep 0.5
   done
-  echo "iter $i outcome=$outcome"; if [ $((i % 4)) -eq 0 ] || [ "$outcome" != clean ]; then emit "iter $i delay=${d}ms outcome=$outcome"; fi
+  dur=$(( $(date +%s) - start ))
+  if [ "$outcome" = clean ] && [ "$detached" != 1 ]; then
+    echo "!!! detach timeout iter $i dur=${dur}s state=$(vol_state)"; emiterr "DETACH TIMEOUT iter $i dur=${dur}s"
+    collect "timeout-iter-$i"; outcome="hang"; HANG=1
+  elif [ "$outcome" = clean ] && [ "$dur" -ge 40 ]; then
+    echo "!!! 45s-class stall iter $i dur=${dur}s"; emiterr "STALL iter $i dur=${dur}s"
+    collect "stall-iter-$i"; outcome="hang"; HANG=1
+  fi
+  echo "iter $i outcome=$outcome detach=${dur}s total=$(( $(date +%s)-iter_start ))s"
+  emit "iter $i delay=${d}ms trigger=$trigger outcome=$outcome detach=${dur}s valid=$VALID/$PLANNED"
   [ "$HANG" -eq 1 ] && break
-  $K delete pod "$name-pod" pvc "$name" --wait=true --timeout=120s >/dev/null 2>&1 || true
-  sleep 3
+  $K delete pod "$pod" --wait=true --timeout=60s >/dev/null 2>&1 || true
 done
 
-echo "=== RESULT arm=$ARM hang=$HANG valid=$VALID $(date -Is) ==="; emit "RESULT arm=$ARM hang=$HANG valid_iterations=$VALID"
+ELAPSED=$(( $(date +%s) - LOOP_START ))
+echo "=== RESULT arm=$ARM hang=$HANG valid=$VALID/$PLANNED invalid=$INVALID session_seen=$SESSION_SEEN loop=${ELAPSED}s $(date -Is) ==="
+emit "RESULT arm=$ARM hang=$HANG valid_iterations=$VALID planned=$PLANNED invalid=$INVALID session_seen=$SESSION_SEEN loop_seconds=$ELAPSED"
 collect final
+# A run with invalid iterations is NOT proof: exit 8, distinct from no-hang.
+if [ "$VALID" -lt "$PLANNED" ] && [ "$HANG" -eq 0 ]; then echo "INVALID RUN valid=$VALID/$PLANNED"; exit 8; fi
 if [ "$ARM" = "A" ]; then [ "$HANG" -eq 1 ] && echo "ARM A BUG REPRODUCED" && exit 0 || { echo "ARM A NO HANG OBSERVED"; exit 1; }; fi
 if [ "$ARM" = "B" ]; then [ "$HANG" -eq 0 ] && echo "ARM B CLEAN" && exit 0 || { echo "ARM B HANG OBSERVED"; exit 1; }; fi
