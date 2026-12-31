@@ -17,25 +17,80 @@ evaluates policy (blast radius, error budget, freeze windows, flap
 damping) → automated action (reset fault / restart / rollback) →
 verification probe → audit log + postmortem timeline.
 
-### Run it end-to-end
+## Run a payments recovery drill
+
+From the repository root, use Node.js 20+ to run five local services on
+loopback ports 28080–28084. No Docker, cloud account or package install
+is needed.
 
 ```bash
-docker compose up --build          # services + Prometheus + Alertmanager + Grafana
-# Dashboard:  http://localhost:8080/dashboard
-# Grafana:    http://localhost:3000 (admin/admin)   Prometheus: http://localhost:9090
-node tools/loadgen.mjs --rps 20 --seconds 30        # or: k6 run tools/k6-load.js
-curl -X POST localhost:8080/chaos/payments -H 'content-type: application/json' -d '{"errorRate":1}'
-curl localhost:8080/alerts         # SLO burn alert fires
-curl localhost:8080/incidents      # controller remediates + verifies recovery
-curl -X POST localhost:8080/chaos/payments/kill     # process kill -> restart -> verified
+node services/test/e2e-local.mjs
 ```
 
-Optional free-host profile: [real Aegis service sandbox](docs/live-sandbox.md)
-provides a protected, bounded incident drill and a Free Render deployment
-configuration. Hosted availability is separate from the local/CI verification.
+The test injects payment errors, waits for an alert and a resolved
+incident, then checks that a new payment succeeds. It also kills and
+restarts the local payments process under a test supervisor. Look for
+`ALL E2E ASSERTIONS PASSED` and exit code 0. The test stops its services
+on exit.
 
-No Docker? `node services/test/e2e-local.mjs` runs the identical loop
-with real child processes and asserts alert + auto-recovery.
+<details>
+<summary>Inspect the drill with Docker Compose, Prometheus and Grafana</summary>
+
+Use a disposable local checkout with Docker Compose v2, Bash, curl,
+Node.js 20+ and Python 3. Run the blocks in the same shell. Compose
+publishes service ports, so use an isolated development machine.
+
+```bash
+export AEGIS_ADMIN_TOKEN="$(node -p "require('node:crypto').randomBytes(24).toString('hex')")"
+docker compose up --build -d
+```
+
+Open the [dashboard](http://localhost:8080/dashboard),
+[Prometheus](http://localhost:9090) or [Grafana](http://localhost:3000).
+The following drill records existing incidents, injects a fault with
+the local admin token, then sends traffic **while the fault is active**.
+Some payment requests should fail during this step.
+
+```bash
+(
+  set -e
+  gateway=http://127.0.0.1:8080
+  before=$(mktemp)
+  trap 'rm -f "$before"' EXIT
+  curl -fsS --retry 10 --retry-connrefused --retry-delay 2 "$gateway/health"
+  node tools/loadgen.mjs --url "$gateway" --rps 20 --seconds 8
+  curl -fsS "$gateway/incidents" > "$before"
+  printf 'Authorization: Bearer %s\n' "${AEGIS_ADMIN_TOKEN:?Start the stack in this shell first}" |
+    curl -fsS -H @- -H 'Content-Type: application/json' -d '{"errorRate":1}' "$gateway/chaos/payments"
+  node tools/loadgen.mjs --url "$gateway" --rps 30 --seconds 6
+  for i in {1..30}; do
+    if curl -fsS "$gateway/incidents" | python3 tools/check-fresh-recovery.py "$before"; then
+      curl -fsS -H 'Content-Type: application/json' -d '{"amount":100}' "$gateway/api/payments"
+      exit 0
+    fi
+    sleep 2
+  done
+  echo "No new resolved payments incident. Check /alerts and /incidents." >&2
+  exit 1
+)
+```
+
+Look for `New payments fault resolved` followed by a successful payment.
+The check ignores incidents that predate this run. If the fault request
+returns HTTP 401, check that the shell and Compose services use the same
+token. Leave authentication enabled. Stop the local stack when finished.
+
+```bash
+docker compose down
+unset AEGIS_ADMIN_TOKEN
+```
+
+</details>
+
+The optional [Aegis service sandbox](docs/live-sandbox.md) includes a
+bounded incident drill and a Render deployment configuration. Hosted
+availability is separate from local and CI verification.
+
 Kubernetes: `helm install aegis deploy/helm/aegisops-live -n aegisops --create-namespace`
 (canary + automated rollback: `deploy/rollouts/`).
 Design doc: [docs/aegis-architecture.md](docs/aegis-architecture.md) ·
