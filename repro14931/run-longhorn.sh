@@ -2,11 +2,13 @@
 # Arm A (stock v1.12.2 engine) or Arm B (PR #2210 engine image) via $1
 set -uo pipefail
 ARM="${1:-A}"
+START="${2:-0}"
+COUNT="${3:-48}"
 emit(){ echo "::warning title=LH14931::$*"; }
 # notice annotations do not surface publicly; warning/error do. Keep markers single-line.
 emit_tail(){ local label="$1"; shift; local out; out=$("$@" 2>&1 | tail -5 | tr "\n" "|" | cut -c1-600); emit "$label: $out"; }
 emiterr(){ echo "::error title=LH14931::$*"; }
-emit "ARM $ARM start kernel=$(uname -r)"
+emit "ARM $ARM slice start=$START count=$COUNT kernel=$(uname -r)"
 echo "=== ARM $ARM start $(date -Is) ==="
 uname -a; nproc; free -h; df -h /
 sudo modprobe iscsi_tcp && echo "iscsi_tcp OK"
@@ -148,6 +150,8 @@ echo "=== fault injection loop arm $ARM ==="
 HANG=0
 VALID=0
 delays=(0 125 250 375 500 625 750 875 1000 1125 1250 1375 1500 1750 2000 2500 3000 4000 0 250 500 750 1000 1250 1500 2000 125 375 625 875 1125 1375 1750 2500 0 500 1000 1500 2000 3000 250 750 1250 1750 2500 3500 500 1000)
+delays=("${delays[@]:$START:$COUNT}")
+emit "iterations planned=${#delays[@]}"
 for idx in "${!delays[@]}"; do
   i=$((idx+1)); d=${delays[$idx]}; name="repro-$i"
   echo "--- iter $i delay=${d}ms $(date -Is)"
