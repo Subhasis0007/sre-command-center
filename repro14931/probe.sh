@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 set -x
 uname -a; cat /etc/os-release; nproc; free -h; df -h / /tmp
 ls -l /dev/kvm || true
