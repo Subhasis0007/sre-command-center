@@ -13,7 +13,7 @@ you can run locally.
 
 ### ▶ [Try it live — subhasis0007.github.io/sre-command-center](https://subhasis0007.github.io/sre-command-center/)
 
-<!-- SCREENSHOT: ![SRE Command Center live UI](docs/screenshot.png) -->
+![SRE Command Center SLO and error budget calculator](docs/screenshot.png)
 
 If a tool here saves you a spreadsheet or a YAML-writing session, a ⭐ helps other
 SREs find it.
