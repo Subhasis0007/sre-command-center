@@ -2,7 +2,9 @@
 # Arm A (stock v1.12.2 engine) or Arm B (PR #2210 engine image) via $1
 set -uo pipefail
 ARM="${1:-A}"
-emit(){ echo "::notice title=LH14931::$*"; }
+emit(){ echo "::warning title=LH14931::$*"; }
+# notice annotations do not surface publicly; warning/error do. Keep markers single-line.
+emit_tail(){ local label="$1"; shift; local out; out=$("$@" 2>&1 | tail -5 | tr "\n" "|" | cut -c1-600); emit "$label: $out"; }
 emiterr(){ echo "::error title=LH14931::$*"; }
 emit "ARM $ARM start kernel=$(uname -r)"
 echo "=== ARM $ARM start $(date -Is) ==="
@@ -17,10 +19,31 @@ sleep 2; ps aux | grep iscsid | grep -v grep || true
 
 # k3s single node
 curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable traefik --disable servicelb --write-kubeconfig-mode 644" sh - > /tmp/k3s-install.log 2>&1 || tail -30 /tmp/k3s-install.log
-export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-K="sudo -E kubectl"
-for i in $(seq 1 60); do $K get nodes 2>/dev/null | grep -q " Ready" && break; sleep 5; done
+# KUBECONFIG FIX: do not rely on sudo -E preserving KUBECONFIG (sanity failed
+# that way; node wrapper masked exit 3 as 1). `k3s kubectl` reads
+# /etc/rancher/k3s/k3s.yaml itself. Also install a user kubeconfig copy.
+for i in $(seq 1 60); do [ -s /etc/rancher/k3s/k3s.yaml ] && break; sleep 2; done
+sudo ls -l /etc/rancher/k3s/k3s.yaml || true
+mkdir -p "$HOME/.kube"
+sudo cp /etc/rancher/k3s/k3s.yaml "$HOME/.kube/config" && sudo chown "$(id -u):$(id -g)" "$HOME/.kube/config" && chmod 600 "$HOME/.kube/config" || true
+export KUBECONFIG="$HOME/.kube/config"
+K="sudo k3s kubectl"
+emit "k3s version: $(k3s --version 2>&1 | head -1)"
+NODE_OK=0
+for i in $(seq 1 60); do
+  if $K get nodes 2>/tmp/kubectl-err.log | grep -q " Ready"; then NODE_OK=1; break; fi
+  sleep 5
+done
+if [ "$NODE_OK" != 1 ]; then
+  emiterr "KUBECONFIG/NODE FAILED after 300s"
+  emit_tail "kubectl get nodes error" cat /tmp/kubectl-err.log
+  emit_tail "k3s service" sudo systemctl status k3s --no-pager -l
+  emit_tail "k3s install log" tail -20 /tmp/k3s-install.log
+  exit 4
+fi
+emit "KUBECONFIG OK node Ready"
 $K get nodes -o wide
+kubectl get nodes 2>&1 | head -3 || emit "plain kubectl with user kubeconfig failed (sudo k3s kubectl path is primary)"
 
 if [ "$ARM" = "B" ]; then
   echo "=== building PR #2210 engine image ==="
@@ -51,6 +74,13 @@ for i in $(seq 1 90); do
   sleep 10
 done
 $K -n longhorn-system get pods -o wide
+if ! $K -n longhorn-system get pods -l app=longhorn-manager --no-headers 2>/dev/null | grep -q Running; then
+  emiterr "LONGHORN MANAGER NOT RUNNING"
+  emit_tail "longhorn pods" $K -n longhorn-system get pods --no-headers
+  emit_tail "longhorn events" $K -n longhorn-system get events --sort-by=.lastTimestamp
+  exit 5
+fi
+emit "LONGHORN MANAGER RUNNING"
 $K -n longhorn-system patch settings.longhorn.io default-replica-count --type merge -p '{"value":"1"}' || true
 $K -n longhorn-system patch settings.longhorn.io offline-replica-rebuilding --type merge -p '{"value":"true"}' || true
 $K apply -f - <<'YAML'
@@ -106,7 +136,7 @@ YAML
 
 echo "=== sanity normal attach ==="
 make_vol sanity
-$K wait --for=condition=Ready pod/sanity-pod --timeout=300s || { emiterr "SANITY ATTACH FAILED"; $K describe pod sanity-pod; collect sanity-fail; exit 3; }
+$K wait --for=condition=Ready pod/sanity-pod --timeout=300s || { emiterr "SANITY ATTACH FAILED"; emit_tail "sanity pod" $K get pod sanity-pod -o wide; emit_tail "sanity pvc" $K get pvc sanity; emit_tail "sanity events" $K get events --sort-by=.lastTimestamp; emit_tail "lh volumes" $K -n longhorn-system get volumes.longhorn.io,engines.longhorn.io,replicas.longhorn.io; $K describe pod sanity-pod; collect sanity-fail; exit 3; }
 emit "SANITY ATTACH OK"
 $K logs sanity-pod || true
 $K -n longhorn-system exec "$IM" -- ps aux 2>/dev/null | head -40 || $K -n longhorn-system exec "$IM" -- sh -c 'ps aux || ls /proc' | head -40
@@ -116,6 +146,7 @@ sleep 5
 
 echo "=== fault injection loop arm $ARM ==="
 HANG=0
+VALID=0
 delays=(0 125 250 375 500 625 750 875 1000 1125 1250 1375 1500 1750 2000 2500 3000 4000 0 250 500 750 1000 1250 1500 2000 125 375 625 875 1125 1375 1750 2500 0 500 1000 1500 2000 3000 250 750 1250 1750 2500 3500 500 1000)
 for idx in "${!delays[@]}"; do
   i=$((idx+1)); d=${delays[$idx]}; name="repro-$i"
@@ -126,6 +157,12 @@ for idx in "${!delays[@]}"; do
     $K -n longhorn-system get engines.longhorn.io -o name 2>/dev/null | grep -q "$name" && break
     sleep 0.5
   done
+  if ! $K -n longhorn-system get engines.longhorn.io -o name 2>/dev/null | grep -q "$name"; then
+    echo "iter $i INVALID engine CR never appeared"; emit "iter $i INVALID no engine CR"
+    $K delete pod "$name-pod" pvc "$name" --wait=true --timeout=60s >/dev/null 2>&1 || true
+    continue
+  fi
+  VALID=$((VALID+1))
   echo "engine CR seen $(date +%T.%3N), sleeping ${d}ms"
   python3 -c "import time; time.sleep($d/1000)"
   # variant: every 3rd iter, kill replica process first (reporter fault injection)
@@ -164,13 +201,13 @@ for idx in "${!delays[@]}"; do
     sleep 1
     if [ "$s" -eq 80 ]; then echo "!!! detach timeout 80s iter $i"; collect "timeout-iter-$i"; outcome="hang"; HANG=1; fi
   done
-  echo "iter $i outcome=$outcome"; emit "iter $i delay=${d}ms outcome=$outcome"
+  echo "iter $i outcome=$outcome"; if [ $((i % 4)) -eq 0 ] || [ "$outcome" != clean ]; then emit "iter $i delay=${d}ms outcome=$outcome"; fi
   [ "$HANG" -eq 1 ] && break
   $K delete pod "$name-pod" pvc "$name" --wait=true --timeout=120s >/dev/null 2>&1 || true
   sleep 3
 done
 
-echo "=== RESULT arm=$ARM hang=$HANG $(date -Is) ==="; emit "RESULT arm=$ARM hang=$HANG"
+echo "=== RESULT arm=$ARM hang=$HANG valid=$VALID $(date -Is) ==="; emit "RESULT arm=$ARM hang=$HANG valid_iterations=$VALID"
 collect final
 if [ "$ARM" = "A" ]; then [ "$HANG" -eq 1 ] && echo "ARM A BUG REPRODUCED" && exit 0 || { echo "ARM A NO HANG OBSERVED"; exit 1; }; fi
 if [ "$ARM" = "B" ]; then [ "$HANG" -eq 0 ] && echo "ARM B CLEAN" && exit 0 || { echo "ARM B HANG OBSERVED"; exit 1; }; fi
