@@ -2,6 +2,9 @@
 # Arm A (stock v1.12.2 engine) or Arm B (PR #2210 engine image) via $1
 set -uo pipefail
 ARM="${1:-A}"
+emit(){ echo "::notice title=LH14931::$*"; }
+emiterr(){ echo "::error title=LH14931::$*"; }
+emit "ARM $ARM start kernel=$(uname -r)"
 echo "=== ARM $ARM start $(date -Is) ==="
 uname -a; nproc; free -h; df -h /
 sudo modprobe iscsi_tcp && echo "iscsi_tcp OK"
@@ -103,16 +106,17 @@ YAML
 
 echo "=== sanity normal attach ==="
 make_vol sanity
-$K wait --for=condition=Ready pod/sanity-pod --timeout=300s || { $K describe pod sanity-pod; collect sanity-fail; exit 3; }
+$K wait --for=condition=Ready pod/sanity-pod --timeout=300s || { emiterr "SANITY ATTACH FAILED"; $K describe pod sanity-pod; collect sanity-fail; exit 3; }
+emit "SANITY ATTACH OK"
 $K logs sanity-pod || true
 $K -n longhorn-system exec "$IM" -- ps aux 2>/dev/null | head -40 || $K -n longhorn-system exec "$IM" -- sh -c 'ps aux || ls /proc' | head -40
 sudo iscsiadm -m session || true; lsblk
-$K delete pod sanity-pod pvc sanity --wait=true --timeout=180s && echo "sanity detach OK"
+$K delete pod sanity-pod pvc sanity --wait=true --timeout=180s && echo "sanity detach OK"; emit "SANITY DETACH OK"
 sleep 5
 
 echo "=== fault injection loop arm $ARM ==="
 HANG=0
-delays=(0 250 500 750 1000 1250 1500 1750 2000 2500 3000 3500 4000 500 1000 1500 2000 3000 750 1250)
+delays=(0 125 250 375 500 625 750 875 1000 1125 1250 1375 1500 1750 2000 2500 3000 4000 0 250 500 750 1000 1250 1500 2000 125 375 625 875 1125 1375 1750 2500 0 500 1000 1500 2000 3000 250 750 1250 1750 2500 3500 500 1000)
 for idx in "${!delays[@]}"; do
   i=$((idx+1)); d=${delays[$idx]}; name="repro-$i"
   echo "--- iter $i delay=${d}ms $(date -Is)"
@@ -133,13 +137,17 @@ for idx in "${!delays[@]}"; do
     echo "SIGINT engine process for $name"
     $K -n longhorn-system exec "$IM" -- sh -c "pkill -INT -f 'engine.*$name' || true" 2>&1 | head -5 || true
   fi
+  if [ $((i % 4)) -eq 2 ]; then
+    echo "kill replica + SIGINT engine for $name"
+    $K -n longhorn-system exec "$IM" -- sh -c "pkill -9 -f 'replica.*$name' || true; pkill -INT -f 'engine.*$name' || true" 2>&1 | head -5 || true
+  fi
   start=$(date +%s)
   $K delete pod "$name-pod" pvc "$name" --wait=false >/dev/null 2>&1
   # watch up to 80s
   outcome="clean"
   for s in $(seq 1 80); do
     if ps -eLo stat,comm | awk '$1 ~ /^D/ && $2=="iscsid"{f=1} END{exit !f}'; then
-      echo "!!! iscsid D STATE iter $i after ${s}s"
+      echo "!!! iscsid D STATE iter $i after ${s}s"; emiterr "ISCSID D STATE iter $i after ${s}s"
       collect "hang-iter-$i"
       outcome="hang"; HANG=1
       # observe recovery up to 70 more seconds
@@ -156,13 +164,13 @@ for idx in "${!delays[@]}"; do
     sleep 1
     if [ "$s" -eq 80 ]; then echo "!!! detach timeout 80s iter $i"; collect "timeout-iter-$i"; outcome="hang"; HANG=1; fi
   done
-  echo "iter $i outcome=$outcome"
+  echo "iter $i outcome=$outcome"; emit "iter $i delay=${d}ms outcome=$outcome"
   [ "$HANG" -eq 1 ] && break
   $K delete pod "$name-pod" pvc "$name" --wait=true --timeout=120s >/dev/null 2>&1 || true
   sleep 3
 done
 
-echo "=== RESULT arm=$ARM hang=$HANG $(date -Is) ==="
+echo "=== RESULT arm=$ARM hang=$HANG $(date -Is) ==="; emit "RESULT arm=$ARM hang=$HANG"
 collect final
 if [ "$ARM" = "A" ]; then [ "$HANG" -eq 1 ] && echo "ARM A BUG REPRODUCED" && exit 0 || { echo "ARM A NO HANG OBSERVED"; exit 1; }; fi
 if [ "$ARM" = "B" ]; then [ "$HANG" -eq 0 ] && echo "ARM B CLEAN" && exit 0 || { echo "ARM B HANG OBSERVED"; exit 1; }; fi
