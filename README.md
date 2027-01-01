@@ -23,6 +23,7 @@ SREs find it.
 | Tool | What it does |
 |---|---|
 | **SLO & Error Budget** | Allowed downtime, budget burn, achieved SLO, MTTR, SRE Workbook multi-window burn-rate alerts |
+| **Queueing & Latency Budget** | Single-worker M/M/1 estimate of capacity, load, mean queue wait and response time against a budget |
 | **Kubernetes Rightsizing** | Requests vs allocatable, headroom, recommended requests/nodes, cost impact, warnings |
 | **CI/CD Pipeline Generator** | Toggle stages → diagram + generated **GitHub Actions** and **Azure DevOps** YAML |
 | **Incident Runbook Generator** | Severity + symptoms → structured runbook, copy/download Markdown |
@@ -115,7 +116,7 @@ flowchart LR
 
 ```
 index.html · styles.css        UI shell + theme
-calculators.js · app.js        SLO / rightsizing / pipeline / runbook
+calculators.js · app.js        SLO / rightsizing / pipeline / runbook / queue latency
 platform.js · platform-ui.js   topology, chaos, HPA, GitOps, policy, cost, incidents
 ai-engine.js · ai-ui.js        AegisAI modules
 tests/                         Node test suites

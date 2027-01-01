@@ -163,6 +163,40 @@
     toast('Runbook downloaded');
   }
 
+  /* ---------- Queue latency ---------- */
+  function renderQueue() {
+    var r = C.queueLatency({
+      arrivalRate: $('queue-rate').valueAsNumber,
+      serviceMs: $('queue-service').valueAsNumber,
+      budgetMs: $('queue-budget').valueAsNumber
+    });
+    var results = $('queue-results');
+    var verdict = $('queue-verdict');
+    if (!r) {
+      results.textContent = '';
+      verdict.textContent = 'Enter a non-negative arrival rate and positive service time and budget.';
+      verdict.className = 'verdict warning';
+      return;
+    }
+
+    var rows = [
+      ['Service capacity', fmt(r.capacity, 'req/s')],
+      ['Offered load', fmt(r.utilization * 100) + '% of capacity']
+    ];
+    if (r.responseMs === null) {
+      verdict.textContent = 'At or above capacity. The queue has no finite steady-state mean wait.';
+      verdict.className = 'verdict breached';
+    } else {
+      rows.push(['Mean queue wait', fmt(r.waitMs, 'ms')]);
+      rows.push(['Mean response time', fmt(r.responseMs, 'ms')]);
+      verdict.textContent = r.withinBudget ? 'Mean response fits the budget.' : 'Mean response exceeds the budget.';
+      verdict.className = 'verdict ' + (r.withinBudget ? 'healthy' : 'breached');
+    }
+    results.innerHTML = rows.map(function (row) {
+      return '<dt>' + row[0] + '</dt><dd>' + row[1] + '</dd>';
+    }).join('');
+  }
+
   /* ---------- wiring ---------- */
   ['slo-form', 'k8s-form', 'runbook-form'].forEach(function (id) {
     $(id).addEventListener('input', function () {
@@ -170,6 +204,9 @@
     });
     $(id).addEventListener('submit', function (e) { e.preventDefault(); });
   });
+  $('queue-form').addEventListener('input', renderQueue);
+  $('queue-form').addEventListener('submit', function (e) { e.preventDefault(); });
+  renderQueue();
   buildStageOptions();
   $('stage-options').addEventListener('change', renderPipeline);
   $('runbook-download').addEventListener('click', downloadRunbook);

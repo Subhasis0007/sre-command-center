@@ -395,12 +395,39 @@
     return lines.join('\n') + '\n';
   }
 
+  // M/M/1: Wq = service * lambda / (mu - lambda), W = service + Wq.
+  // Rates are per second. Keep full precision until display.
+  function queueLatency(input) {
+    var rate = input.arrivalRate, service = input.serviceMs, budget = input.budgetMs;
+    if (!Number.isFinite(rate) || rate < 0 || !Number.isFinite(service) || service <= 0 ||
+        !Number.isFinite(budget) || budget <= 0) return null;
+
+    var capacity = 1000 / service;
+    // Compute spare milliseconds per second before division. Subtracting
+    // the rate from a rounded capacity can put an exact budget over its limit.
+    var busyMs = rate * service;
+    var spareMs = 1000 - busyMs;
+    var utilization = busyMs / 1000;
+    if (!Number.isFinite(capacity) || !Number.isFinite(utilization)) return null;
+    var waitMs = rate < capacity && spareMs > 0 ? service * busyMs / spareMs : null;
+    var responseMs = waitMs === null ? null : service + waitMs;
+    if (responseMs !== null && !Number.isFinite(responseMs)) return null;
+    return {
+      capacity: capacity,
+      utilization: utilization,
+      responseMs: responseMs,
+      waitMs: waitMs,
+      withinBudget: responseMs !== null && responseMs <= budget
+    };
+  }
+
   var api = {
     BURN_ALERTS: BURN_ALERTS,
     PIPELINE_STAGES: PIPELINE_STAGES,
     SEVERITIES: SEVERITIES,
     SYMPTOM_CHECKS: SYMPTOM_CHECKS,
     sloCalculator: sloCalculator,
+    queueLatency: queueLatency,
     k8sRightsizing: k8sRightsizing,
     pipelineSummary: pipelineSummary,
     githubActionsYaml: githubActionsYaml,

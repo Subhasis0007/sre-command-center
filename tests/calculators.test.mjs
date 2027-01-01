@@ -37,6 +37,56 @@ test('SLO: burn-rate alerts follow SRE workbook thresholds', () => {
   assert.equal(r.alerts[0].downtimeMinutesToTrigger, 0.9);
 });
 
+test('M/M/1: 8 arrivals/s at 10 services/s spend 400 ms waiting and 100 ms in service', () => {
+  const r = calc.queueLatency({ arrivalRate: 8, serviceMs: 100, budgetMs: 500 });
+  assert.equal(r.utilization, 0.8);
+  assert.equal(r.capacity, 10);
+  assert.equal(r.waitMs, 400);
+  assert.equal(r.responseMs, 500);
+  assert.equal(r.withinBudget, true);
+});
+
+test('M/M/1: a busy worker meets an exact 12 ms response budget', () => {
+  const input = { arrivalRate: 250, serviceMs: 3, budgetMs: 12 };
+  const r = calc.queueLatency(input);
+  assert.equal(r.utilization, 0.75);
+  assert.equal(r.waitMs, 9);
+  assert.equal(r.responseMs, 12);
+  assert.equal(r.withinBudget, true);
+  assert.equal(calc.queueLatency({ ...input, budgetMs: 11.999 }).withinBudget, false);
+});
+
+test('M/M/1: an idle worker still needs service time', () => {
+  const r = calc.queueLatency({ arrivalRate: 0, serviceMs: 20, budgetMs: 15 });
+  assert.equal(r.waitMs, 0);
+  assert.equal(r.responseMs, 20);
+  assert.equal(r.withinBudget, false);
+
+  const atBudget = calc.queueLatency({ arrivalRate: 0, serviceMs: 61, budgetMs: 61 });
+  assert.equal(atBudget.responseMs, 61);
+  assert.equal(atBudget.withinBudget, true);
+});
+
+test('M/M/1: capacity and overload have no finite steady-state latency', () => {
+  for (const arrivalRate of [10, 11]) {
+    const r = calc.queueLatency({ arrivalRate, serviceMs: 100, budgetMs: 500 });
+    assert.ok(r.utilization >= 1);
+    assert.equal(r.waitMs, null);
+    assert.equal(r.responseMs, null);
+    assert.equal(r.withinBudget, false);
+  }
+});
+
+test('M/M/1: reject invalid rates, service times and budgets', () => {
+  const input = { arrivalRate: 8, serviceMs: 100, budgetMs: 500 };
+  for (const change of [
+    { arrivalRate: -1 }, { arrivalRate: NaN }, { serviceMs: 0 }, { serviceMs: -10 },
+    { serviceMs: Infinity }, { budgetMs: 0 }, { budgetMs: -1 }, { budgetMs: NaN }
+  ]) {
+    assert.equal(calc.queueLatency({ ...input, ...change }), null);
+  }
+});
+
 test('K8s: totals, headroom and allocatable reserve', () => {
   const r = calc.k8sRightsizing({
     replicas: 3, cpuRequestMilli: 250, cpuLimitMilli: 500,

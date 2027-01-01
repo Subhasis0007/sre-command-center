@@ -33,6 +33,7 @@
       <a href="#policy">Policy</a>
       <a href="#cost">Cost</a>
       <a href="#incident">Incident</a>
+      <a href="#queue">Queue</a>
       <a href="#slo">SLO</a>
       <a href="#pipeline">CI/CD</a>
       <a href="#about">About</a>
@@ -44,12 +45,12 @@
   <section class="hero" id="top">
     <p class="eyebrow">AI Agents · RAG · ML · Multi-Cloud DevOps · SRE · Azure + AWS · AZ-400</p>
     <h1>AegisAI: an autonomous multi-agent SRE platform, simulated in your browser.</h1>
-    <p class="lede">Twenty-four working modules: multi-agent incident response with approval
+    <p class="lede">Twenty-five working modules: multi-agent incident response with approval
       guardrails, a RAG runbook copilot with citations, ML anomaly detection + Holt-Winters
       forecasting, log intelligence, distributed-trace analysis, agent evaluations and guarded
       auto-remediation, a live digital twin with fault injection, a synchronized war-room replay, a guarded self-healing loop, predictive autoscaling, an attack graph and a carbon/cost optimizer — on top of cascading-failure topology simulation, a chaos engineering
       lab, HPA autoscaling, GitOps drift detection, policy-as-code, multi-cloud cost
-      optimisation, incident command, SLO maths, Kubernetes rightsizing and CI/CD YAML
+      optimisation, incident command, queue latency, SLO maths, Kubernetes rightsizing and CI/CD YAML
       generation. Backed by a FastAPI service, Terraform (Azure + AWS), Bicep, Helm, Argo CD,
       Prometheus/Grafana and ADRs in the repo.</p>
     <p class="lede ai-honesty-hero"><strong>Honesty note:</strong> the agents and ML run locally
@@ -927,6 +928,35 @@
         <span><button type="button" class="btn btn-small" data-copy="incident-postmortem">Copy</button>
         <button type="button" class="btn btn-small" id="incident-download">Download .md</button></span></div>
       <pre class="runbook-pre"><code id="incident-postmortem"></code></pre>
+    </div>
+  </section>
+
+  <!-- 12. Queue latency -->
+  <section class="card" id="queue" aria-labelledby="queue-heading">
+    <h2 id="queue-heading">12 · Queueing &amp; Latency Budget</h2>
+    <p class="section-intro">Can one worker meet your mean response budget, including time spent in the queue?
+      This M/M/1 estimate assumes a constant Poisson arrival rate, independent exponential service
+      times and an unlimited first-come, first-served queue. It estimates averages in steady state.
+      Bursts, parallel workers and tail latency need a different model.</p>
+    <div class="grid-2">
+      <form id="queue-form" class="form" autocomplete="off">
+        <div class="field">
+          <label for="queue-rate">Arrival rate (requests/s)</label>
+          <input id="queue-rate" type="number" min="0" step="any" value="8" required>
+        </div>
+        <div class="field">
+          <label for="queue-service">Mean service time (ms)</label>
+          <input id="queue-service" type="number" min="0" step="any" value="100" required>
+        </div>
+        <div class="field">
+          <label for="queue-budget">Mean response budget (ms)</label>
+          <input id="queue-budget" type="number" min="0" step="any" value="500" required>
+        </div>
+      </form>
+      <div class="results" aria-live="polite">
+        <dl class="kv" id="queue-results"></dl>
+        <p class="verdict" id="queue-verdict"></p>
+      </div>
     </div>
   </section>
 
