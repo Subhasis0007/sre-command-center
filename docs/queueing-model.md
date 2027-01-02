@@ -8,7 +8,7 @@ The queueing / capacity tool estimates mean response time with a single-server-e
 
 ## How to read the result
 
-Mean wait grows sharply as utilization approaches 1, so a small increase in arrival rate near saturation can add far more latency than the same increase at moderate utilization. The estimate is a mean, not a p95 or p99 latency.
+Mean queue wait (Wq) grows sharply as utilization approaches 1, so a small increase in arrival rate near saturation can add far more latency than the same increase at moderate utilization. For example, with 8 requests/s and 100 ms mean service time, the model estimates 400 ms waiting in the queue (Wq) and 500 ms total response time (W), including service. The 2 requests/s of headroom is the gap to modeled capacity, not extra traffic you can add and still meet a 500 ms mean-response budget. These estimates are means, not p95 or p99 latencies.
 
 ## Assumptions and limits
 
