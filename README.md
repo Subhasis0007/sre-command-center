@@ -143,3 +143,12 @@ Bug reports, new calculators, and runbook scenarios are welcome — see
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+
+## Contributors
+
+Thanks to [@chenhuaicy](https://github.com/chenhuaicy) and [@4onv](https://github.com/4onv) for their merged contributions, and to everyone who opens issues, reviews, or suggests improvements.
+
+## Community
+
+New here? Start with the pinned [Welcome discussion](https://github.com/Subhasis0007/sre-command-center/discussions/29). Questions and feedback are welcome in [Discussions](https://github.com/Subhasis0007/sre-command-center/discussions); to contribute code or docs, pick a [good first issue](https://github.com/Subhasis0007/sre-command-center/labels/good%20first%20issue), comment to claim it, and open a small PR.
