@@ -1,6 +1,6 @@
 # AegisOps API runtime dependencies (pinned to compatible ranges;
 # regenerate exact pins with `pip freeze` in CI if stricter reproducibility
 # is required).
-fastapi>=0.115,<0.116
+fastapi>=0.170.5,<0.171
 uvicorn[standard]>=0.32,<0.33
 pydantic>=2.9,<3.0
