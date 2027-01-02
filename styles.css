@@ -446,3 +446,17 @@ input[type="password"] {
 @media (prefers-reduced-motion: reduce) {
   .wow-gauge .wow-gauge-fill { transition: none; }
 }
+
+/* Error Budget Forecast chart (append to styles.css) */
+.forecast-chart { width: 100%; height: auto; display: block; }
+.forecast-chart .fc-series {
+  fill: none; stroke: var(--accent, #2563eb); stroke-width: 2.5;
+  stroke-linejoin: round; stroke-linecap: round;
+}
+.forecast-chart .fc-budget-line {
+  stroke: var(--danger, #dc2626); stroke-width: 1.5; stroke-dasharray: 6 4;
+}
+.forecast-chart .fc-today-line {
+  stroke: currentColor; stroke-width: 1; stroke-dasharray: 2 3; opacity: 0.5;
+}
+.forecast-chart .fc-axis { font-size: 11px; fill: currentColor; opacity: 0.75; }

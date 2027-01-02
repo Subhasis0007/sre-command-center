@@ -35,6 +35,7 @@
       <a href="#incident">Incident</a>
       <a href="#queue">Queue</a>
       <a href="#slo">SLO</a>
+      <a href="#forecast">Forecast</a>
       <a href="#pipeline">CI/CD</a>
       <a href="#about">About</a>
     </nav>
@@ -113,6 +114,65 @@
           <th scope="col">Alert</th><th scope="col">Burn rate</th>
           <th scope="col">Windows (long/short)</th><th scope="col">Budget consumed</th>
           <th scope="col">Outage to trigger</th><th scope="col">Budget gone in</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 1b. Error Budget Forecast (insert after the SLO section, before Kubernetes) -->
+  <section class="card" id="forecast" aria-labelledby="forecast-heading">
+    <h2 id="forecast-heading">1b · Error Budget Forecast &amp; What-If Simulator</h2>
+    <p class="section-intro">The SLO calculator tells you how much budget you have
+      burned. This tells you <strong>when it runs out</strong> at your current pace,
+      what a what-if pace or one more incident does to the window, and how far
+      downtime/day must drop to finish inside budget. Share the exact scenario
+      with a link, or download a Markdown report for the incident review.</p>
+    <div class="grid-2">
+      <form id="forecast-form" class="form" autocomplete="off">
+        <div class="field">
+          <label for="fc-target">Target SLO (%)</label>
+          <input id="fc-target" type="number" min="90" max="99.999" step="0.01" value="99.9">
+        </div>
+        <div class="field">
+          <label for="fc-window">Window (days)</label>
+          <input id="fc-window" type="number" min="1" max="365" step="1" value="30">
+        </div>
+        <div class="field">
+          <label for="fc-elapsed">Days elapsed in window</label>
+          <input id="fc-elapsed" type="number" min="0" max="365" step="1" value="10">
+        </div>
+        <div class="field">
+          <label for="fc-downtime">Downtime so far (minutes)</label>
+          <input id="fc-downtime" type="number" min="0" step="1" value="18">
+        </div>
+        <div class="field">
+          <label for="fc-future">What-if future downtime (min/day, blank = current pace)</label>
+          <input id="fc-future" type="number" min="0" step="0.1" placeholder="current pace">
+        </div>
+        <div class="field">
+          <label for="fc-oneoff">Plus one more incident (minutes, optional)</label>
+          <input id="fc-oneoff" type="number" min="0" step="1" value="0">
+        </div>
+        <div class="field">
+          <button type="button" id="fc-share">Copy shareable link</button>
+          <button type="button" id="fc-download">Download Markdown report</button>
+        </div>
+      </form>
+      <div class="results" aria-live="polite">
+        <div id="fc-chart"></div>
+        <dl class="kv" id="fc-results"></dl>
+        <p class="verdict" id="fc-verdict"></p>
+      </div>
+    </div>
+    <div class="table-scroll">
+      <table id="fc-scenarios">
+        <caption>What-if scenarios for the rest of the window</caption>
+        <thead><tr>
+          <th scope="col">Scenario</th><th scope="col">Downtime (min/day)</th>
+          <th scope="col">Projected budget consumed</th>
+          <th scope="col">Projected achieved SLO</th>
+          <th scope="col">Budget exhausted</th>
         </tr></thead>
         <tbody></tbody>
       </table>
@@ -1044,9 +1104,11 @@
 <p class="toast" id="toast" role="status" aria-live="polite"></p>
 
 <script src="calculators.js"></script>
+<script src="forecast.js"></script>
 <script src="platform.js"></script>
 <script src="ai-engine.js"></script>
 <script src="app.js"></script>
+<script src="forecast-ui.js"></script>
 <script src="platform-ui.js"></script>
 <script src="ai-ui.js"></script>
 <script src="wow-engine.js"></script>

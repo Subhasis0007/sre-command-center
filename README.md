@@ -1,7 +1,7 @@
 # SRE Command Center
 
 **Free SRE tools that run in your browser — no signup, no backend, no tracking.**
-SLO & error-budget calculator, Kubernetes rightsizing, CI/CD pipeline YAML generator
+SLO & error-budget calculator with forecast/what-if simulator, Kubernetes rightsizing, CI/CD pipeline YAML generator
 (GitHub Actions + Azure DevOps), incident runbook generator, and interactive
 chaos / HPA / GitOps / policy simulators. Plus a tested self-healing payments drill
 you can run locally.
@@ -23,6 +23,7 @@ SREs find it.
 | Tool | What it does |
 |---|---|
 | **SLO & Error Budget** | Allowed downtime, budget burn, achieved SLO, MTTR, SRE Workbook multi-window burn-rate alerts |
+| **Error Budget Forecast & What-If** | When the budget runs out at current/what-if pace, scenario table + chart, shareable link, Markdown report export |
 | **Queueing & Latency Budget** | Single-worker M/M/1 estimate of capacity, load, mean queue wait and response time against a budget |
 | **Kubernetes Rightsizing** | Requests vs allocatable, headroom, recommended requests/nodes, cost impact, warnings |
 | **CI/CD Pipeline Generator** | Toggle stages → diagram + generated **GitHub Actions** and **Azure DevOps** YAML |
